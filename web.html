@@ -1,0 +1,473 @@
+<!DOCTYPE html><html lang="id"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Briker PTT V.4</title><link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/icon-192.png"><link rel="apple-touch-icon" href="/icon-192.png">
+<meta name="theme-color" content="#0d5c63">
+<style>body{background:#f4f8f7;color:#1c2a30;font-family:Arial,sans-serif;margin:0;padding:16px}
+.card{background:#fff;border-radius:20px;padding:20px;max-width:520px;margin:12px auto;box-shadow:0 2px 14px rgba(0,0,0,.07)}
+h1{color:#094046;font-size:24px;margin:4px 0}input,select{width:100%;box-sizing:border-box;padding:12px;margin:6px 0;border:1px solid #cfe0e2;border-radius:12px;font-size:16px}
+button{border:0;border-radius:14px;padding:13px 18px;font-size:16px;font-weight:bold;cursor:pointer}
+.btn{background:#0d5c63;color:#fff;width:100%}.btn2{background:#dcefe9;color:#094046;width:100%;margin-top:8px}
+#ptt{background:#1c8c52;color:#fff;width:100%;padding:34px 10px;font-size:20px;border-radius:60px;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+#ptt.talk{background:#c0392b}#ptt:disabled{background:#9db3b8;cursor:not-allowed}
+.muted{color:#60747a}.user{display:flex;align-items:center;gap:12px;padding:8px;cursor:pointer}
+.user img{width:44px;height:44px;border-radius:50%;object-fit:cover;background:#dcefe9}
+a.dl{display:block;text-align:center;background:#1c8c52;color:#fff;text-decoration:none;font-weight:bold;padding:14px;border-radius:14px;margin-top:10px}
+#peringatan{background:#fdecea;color:#7b1d14;border:1px solid #f0b8b0;border-radius:14px;padding:14px;max-width:520px;margin:12px auto;font-weight:bold}
+#talker{font-weight:bold;min-height:22px;margin:6px 0}
+.hide{display:none}</style></head><body>
+<div class="card"><h1>📻 Briker PTT V.4</h1><div id="cuaca" class="muted">Cuaca: memuat…</div>
+<div class="muted">Audio Opus 24 kbps</div>
+<a class="dl" href="/download/Briker_PTT_V4.apk">⬇ Download APK Android</a></div>
+<div id="peringatan" class="hide"></div>
+<div class="card" id="loginCard"><input id="u" placeholder="Nama user" autocomplete="username">
+<input id="p" type="password" placeholder="Password" autocomplete="current-password">
+<button class="btn" id="btnMasuk" onclick="auth(false)">MASUK</button>
+<button class="btn2" id="btnDaftar" onclick="auth(true)">BUAT AKUN &amp; LANGSUNG PAKAI</button>
+<div id="err" class="muted"></div></div>
+<div class="card hide" id="mainCard"><div id="me"></div>
+<label class="muted">Channel</label><select id="ch"></select>
+<label class="muted">Menu</label><select id="menu"><option value="">— pilih menu —</option>
+<option value="buzz">Colek / buzz user</option><option value="buat">Buat channel saya (maks 1, 24 jam)</option>
+<option value="hapus">Hapus channel saya</option><option value="foto">Ganti foto profil</option>
+<option value="password">Ganti password</option>
+<option value="cuaca">Perbarui cuaca</option><option value="keluar">Keluar</option></select>
+<input type="file" id="file" accept="image/*" class="hide">
+<div id="gantiPw" class="hide"><input id="pwLama" type="password" placeholder="Password lama" autocomplete="current-password">
+<input id="pwBaru" type="password" placeholder="Password baru" autocomplete="new-password">
+<button class="btn" onclick="gantiPassword()">SIMPAN PASSWORD BARU</button></div>
+<div id="status" class="muted">Menghubungkan…</div><div id="talker"></div>
+<button id="ptt" disabled>MEMERIKSA DUKUNGAN OPUS…</button>
+<div class="muted">Maks 40 detik. Ketuk nama user untuk mencolek.</div>
+<h3>Online di channel</h3><div id="users"></div></div>
+<script>
+'use strict';
+// ===== Audio Opus (WebCodecs): 48 kHz mono, 24 kbps, frame 20 ms = 960 sampel =====
+const SR=48000,FRAME=960,BITRATE=24000;
+const ENC_CFG={codec:'opus',sampleRate:SR,numberOfChannels:1,bitrate:BITRATE};
+const DEC_CFG={codec:'opus',sampleRate:SR,numberOfChannels:1};
+let token=localStorage.getItem('briker_token')||'',me=localStorage.getItem('briker_user')||'';
+let ws=null,channel='umum',online=[],keluarSengaja=false,pingTimer=null;
+let pressing=false,granted=false,talking=false,bolehKirim=false,floorSent=false,stopping=false;
+let opusOk=false;
+const $=id=>document.getElementById(id);
+// Escape HTML: nama user/channel berasal dari user lain, jangan pernah masuk innerHTML mentah.
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{});
+if('Notification' in window&&Notification.permission==='default')Notification.requestPermission().catch(()=>{});
+
+// ===== Deteksi dukungan Opus WebCodecs (tanpa fallback diam-diam) =====
+async function cekOpus(){
+ try{
+  if(!window.isSecureContext)throw new Error('bukan konteks aman (HTTPS)');
+  if(!('AudioEncoder' in window)||!('AudioDecoder' in window)||!('AudioData' in window)||!('EncodedAudioChunk' in window))
+   throw new Error('WebCodecs audio tidak ada');
+  if(AudioEncoder.isConfigSupported){
+   const s=await AudioEncoder.isConfigSupported(ENC_CFG);
+   if(!s||!s.supported)throw new Error('encoder opus tidak didukung');
+  }
+  if(AudioDecoder.isConfigSupported){
+   const s=await AudioDecoder.isConfigSupported(DEC_CFG);
+   if(!s||!s.supported)throw new Error('decoder opus tidak didukung');
+  }
+  opusOk=true;
+ }catch(e){
+  opusOk=false;
+  const w=$('peringatan');
+  w.textContent='Browser ini belum mendukung Opus WebCodecs, pakai Chrome/Edge terbaru atau APK';
+  w.classList.remove('hide');
+ }
+ const btn=$('ptt');
+ btn.disabled=!opusOk;
+ if(!talking)btn.textContent=opusOk?'TAHAN UNTUK BICARA':'PTT TIDAK TERSEDIA DI BROWSER INI';
+}
+
+// ===== REST =====
+async function api(method,path,body){
+ const r=await fetch(path,{method,headers:{'Content-Type':'application/json','Authorization':'Bearer '+token},
+  body:body?JSON.stringify(body):undefined});
+ let d={};try{d=await r.json();}catch(e){}
+ return{status:r.status,data:d};
+}
+async function auth(reg){
+ const username=$('u').value.trim(),password=$('p').value;
+ if(!username||!password){$('err').textContent='Isi nama user dan password dulu.';return;}
+ $('btnMasuk').disabled=$('btnDaftar').disabled=true;
+ try{
+  const{data:d}=await api('POST',reg?'/api/register':'/api/login',{username,password});
+  if(!d.ok){$('err').textContent=d.error||'Gagal masuk.';return;}
+  token=d.token;me=d.username;
+  localStorage.setItem('briker_token',token);localStorage.setItem('briker_user',me);
+  if(d.role)localStorage.setItem('briker_role',d.role);
+  mulai();
+ }catch(e){$('err').textContent='Tidak bisa menghubungi server.';}
+ finally{$('btnMasuk').disabled=$('btnDaftar').disabled=false;}
+}
+$('p').addEventListener('keydown',e=>{if(e.key==='Enter')auth(false);});
+
+async function mulai(){
+ $('loginCard').classList.add('hide');$('mainCard').classList.remove('hide');
+ $('me').innerHTML='<b>'+esc(me)+'</b>';
+ await muatChannel();
+ sambung();
+}
+async function muatChannel(pilih){
+ try{
+  const{status,data:d}=await api('GET','/api/channels');
+  if(status===401){ // token kedaluwarsa
+   token='';me='';localStorage.removeItem('briker_token');localStorage.removeItem('briker_user');
+   $('mainCard').classList.add('hide');$('loginCard').classList.remove('hide');
+   $('err').textContent='Sesi berakhir, silakan masuk lagi.';return;
+  }
+  if(!d.ok||!Array.isArray(d.channels))return;
+  const sel=$('ch');sel.innerHTML='';
+  d.channels.forEach(c=>{
+   const o=document.createElement('option');
+   o.value=c.name;o.textContent=c.name+(c.permanent?' (permanen)':' (24 jam)');
+   sel.appendChild(o);
+  });
+  const names=d.channels.map(c=>c.name);
+  channel=(pilih&&names.includes(pilih))?pilih:(names.includes(channel)?channel:(names[0]||'umum'));
+  sel.value=channel;
+  if(ws&&ws.readyState===1)ws.send(JSON.stringify({t:'join',token,channel}));
+ }catch(e){$('status').textContent='Gagal memuat channel.';}
+}
+$('ch').onchange=()=>{channel=$('ch').value;
+ if(ws&&ws.readyState===1)ws.send(JSON.stringify({t:'join',token,channel}));};
+
+// ===== WebSocket =====
+function sambung(){
+ if(!token||(ws&&(ws.readyState===0||ws.readyState===1)))return;
+ ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/ws');
+ ws.binaryType='arraybuffer';
+ ws.onopen=()=>{
+  ws.send(JSON.stringify({t:'join',token,channel}));
+  clearInterval(pingTimer);
+  pingTimer=setInterval(()=>{if(ws&&ws.readyState===1)ws.send(JSON.stringify({t:'ping'}));},25000);
+ };
+ ws.onmessage=e=>{
+  if(typeof e.data!=='string'){putar(new Uint8Array(e.data));return;}
+  let m;try{m=JSON.parse(e.data);}catch(err){return;}
+  if(m.t==='joined'){channel=m.channel||channel;$('ch').value=channel;
+   $('status').textContent='Tersambung ke channel '+channel;}
+  else if(m.t==='presence')tampil(m.users||[]);
+  else if(m.t==='grant'){granted=true;if(pressing)mulaiKirim();}
+  else if(m.t==='busy'){$('status').textContent='Channel sedang dipakai '+m.from;beep(440,180);
+   if(!talking)stopBicara(false);}
+  else if(m.t==='talking'){$('talker').textContent='🔊 '+m.from+' sedang bicara';resetDecoder();}
+  else if(m.t==='end'){$('talker').textContent='';if(!talking)roger();}
+  else if(m.t==='buzz')dicolek(m.from,m.channel);
+  else if(m.t==='error')alert(m.error||'Terjadi kesalahan.');
+ };
+ ws.onclose=()=>{
+  ws=null;clearInterval(pingTimer);
+  if(talking||pressing)stopBicara(false);
+  if(token&&!keluarSengaja){$('status').textContent='Putus, menyambung ulang…';
+   setTimeout(sambung,3000);}
+ };
+}
+function tampil(users){
+ online=users;
+ $('users').innerHTML=users.map(u=>{
+  const foto=(u.photo&&/^[A-Za-z0-9+/=]+$/.test(u.photo))?'data:image/jpeg;base64,'+u.photo:'/icon-192.png';
+  return '<div class="user" data-name="'+esc(u.name)+'"><img src="'+foto+'" alt="">'+
+   '<span>'+esc(u.name)+(u.name===me?' (Anda)':' 👉 colek')+'</span></div>';
+ }).join('');
+}
+$('users').addEventListener('click',e=>{
+ const el=e.target.closest('.user');if(el)colek(el.dataset.name);
+});
+function colek(n){
+ if(!n||n===me)return;
+ if(ws&&ws.readyState===1){ws.send(JSON.stringify({t:'buzz',to:n}));beep(988,120);}
+}
+function dicolek(from,ch){
+ beep(1318,160);setTimeout(()=>beep(1318,160),250);setTimeout(()=>beep(1568,260),500);
+ if(navigator.vibrate)navigator.vibrate([250,120,250,120,400]);
+ if('Notification' in window&&Notification.permission==='granted')
+  new Notification('Briker PTT — Anda dicolek',
+   {body:from+' mengajak bicara di '+(ch||channel),icon:'/icon-192.png'});
+ $('talker').textContent='👉 '+from+' mencolek Anda, ayo bicara!';
+}
+
+// ===== Menu =====
+$('menu').onchange=async()=>{
+ const v=$('menu').value;$('menu').value='';
+ if(v==='buzz'){
+  const o=online.filter(u=>u.name!==me);
+  if(!o.length)return alert('Belum ada user lain');
+  const n=prompt('Colek siapa?\n'+o.map(u=>u.name).join(', '));
+  if(n)colek(n.trim().toLowerCase());
+ }
+ if(v==='buat'){
+  const n=prompt('Nama channel (kadaluarsa 24 jam)');
+  if(n&&n.trim()){
+   const nama=n.trim().toLowerCase();
+   const{data:d}=await api('POST','/api/channels',{name:nama});
+   alert(d.ok?'Channel dibuat':(d.error||'Gagal membuat channel'));
+   if(d.ok)await muatChannel(nama);
+  }
+ }
+ if(v==='hapus'){
+  if(!confirm('Hapus channel "'+channel+'"?'))return;
+  const{data:d}=await api('POST','/api/channels/delete',{name:channel});
+  alert(d.ok?'Channel dihapus':(d.error||'Gagal menghapus channel'));
+  if(d.ok)await muatChannel();
+ }
+ if(v==='foto')$('file').click();
+ if(v==='password')$('gantiPw').classList.toggle('hide');
+ if(v==='cuaca')cuaca(true);
+ if(v==='keluar'){
+  keluarSengaja=true;
+  try{await api('POST','/api/logout',{});}catch(e){}
+  localStorage.removeItem('briker_token');localStorage.removeItem('briker_user');
+  localStorage.removeItem('briker_role');location.reload();
+ }
+};
+async function gantiPassword(){
+ const lama=$('pwLama').value,baru=$('pwBaru').value;
+ if(!lama||!baru)return alert('Isi password lama dan baru.');
+ const{data:d}=await api('POST','/api/password',{old:lama,new:baru});
+ alert(d.ok?'Password diganti':(d.error||'Gagal mengganti password'));
+ if(d.ok){$('pwLama').value=$('pwBaru').value='';$('gantiPw').classList.add('hide');}
+}
+$('file').onchange=()=>{
+ const f=$('file').files[0];if(!f)return;
+ const img=new Image();
+ img.onload=async()=>{
+  const c=document.createElement('canvas');c.width=c.height=96;
+  const s=Math.min(img.width,img.height);
+  c.getContext('2d').drawImage(img,(img.width-s)/2,(img.height-s)/2,s,s,0,0,96,96);
+  URL.revokeObjectURL(img.src);
+  // Kecilkan kualitas sampai di bawah batas server 30 KB.
+  let b64='';
+  for(const q of[0.7,0.55,0.4,0.25]){
+   b64=c.toDataURL('image/jpeg',q).split(',')[1];
+   if(b64.length*3/4<=30*1024)break;
+  }
+  const{data:d}=await api('POST','/api/photo',{photo:b64});
+  alert(d.ok?'Foto profil disimpan':(d.error||'Gagal menyimpan foto'));
+ };
+ img.src=URL.createObjectURL(f);
+};
+
+// ===== Kirim suara: mikrofon -> PCM float -> resample 48 kHz -> Opus -> WS biner =====
+let micStream=null,micCtx=null,micSrc=null,micProc=null,micGain=null,micSiap=null;
+let encoder=null,encTs=0,sisaTimer=null;
+let rsBuf=[],rsPos=0,frameBuf=new Float32Array(FRAME),frameLen=0; // keadaan resampler
+const btn=$('ptt');
+
+function buatEncoder(){
+ encoder=new AudioEncoder({
+  output:chunk=>{
+   if(!bolehKirim||!ws||ws.readyState!==1)return;
+   const bytes=new Uint8Array(chunk.byteLength);
+   chunk.copyTo(bytes);
+   ws.send(bytes); // satu paket Opus mentah per pesan WS biner
+  },
+  error:e=>{$('status').textContent='Encoder Opus error: '+e.message;}
+ });
+ encoder.configure(ENC_CFG);
+}
+function siapkanMic(){
+ if(micStream)return Promise.resolve(true);
+ if(micSiap)return micSiap;
+ micSiap=(async()=>{
+  try{
+   micStream=await navigator.mediaDevices.getUserMedia({audio:{
+    channelCount:1,sampleRate:{ideal:SR},
+    echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
+  }catch(e){micSiap=null;alert('Izin mikrofon dibutuhkan');return false;}
+  // Tombol sudah dilepas / channel sibuk selagi menunggu izin: matikan lagi mikrofonnya.
+  if(!pressing&&!talking){
+   micStream.getTracks().forEach(t=>t.stop());micStream=null;micSiap=null;return false;
+  }
+  micCtx=new AudioContext({sampleRate:SR,latencyHint:'interactive'});
+  await micCtx.resume().catch(()=>{});
+  if(!pressing&&!talking){
+   micStream.getTracks().forEach(t=>t.stop());micStream=null;
+   const c=micCtx;micCtx=null;c.close().catch(()=>{});micSiap=null;return false;
+  }
+  buatEncoder();
+  micSrc=micCtx.createMediaStreamSource(micStream);
+  micProc=micCtx.createScriptProcessor(1024,1,1);
+  micGain=micCtx.createGain();micGain.gain.value=0; // senyap, hanya agar proses jalan
+  micProc.onaudioprocess=e=>{
+   if(!talking||!granted||!bolehKirim)return;
+   prosesPCM(e.inputBuffer.getChannelData(0),micCtx.sampleRate);
+  };
+  micSrc.connect(micProc);micProc.connect(micGain);micGain.connect(micCtx.destination);
+  micSiap=null;return true;
+ })();
+ return micSiap;
+}
+// Resample linear dari laju AudioContext (bisa 44,1 kHz) ke 48 kHz,
+// kumpulkan tepat 960 sampel (20 ms) lalu encode satu frame Opus.
+function prosesPCM(input,inRate){
+ for(let i=0;i<input.length;i++)rsBuf.push(input[i]);
+ const rasio=inRate/SR;
+ while(rsPos+1<rsBuf.length){
+  const i=Math.floor(rsPos),frac=rsPos-i;
+  let v=rsBuf[i]*(1-frac)+rsBuf[i+1]*frac;
+  frameBuf[frameLen++]=Math.max(-1,Math.min(1,v));
+  rsPos+=rasio;
+  if(frameLen===FRAME){encodeFrame(frameBuf);frameBuf=new Float32Array(FRAME);frameLen=0;}
+ }
+ const buang=Math.floor(rsPos);
+ if(buang>0){rsBuf.splice(0,buang);rsPos-=buang;}
+}
+function encodeFrame(sampel){
+ if(!encoder||encoder.state!=='configured')return;
+ const ad=new AudioData({format:'f32-planar',sampleRate:SR,
+  numberOfFrames:FRAME,numberOfChannels:1,timestamp:encTs,data:sampel});
+ encTs+=20000; // 20 ms dalam mikrodetik
+ try{encoder.encode(ad);}catch(e){}
+ ad.close();
+}
+function mulaiKirim(){
+ if(talking||!granted||!pressing)return;
+ if(!micStream){siapkanMic().then(ok=>{if(ok)mulaiKirim();else stopBicara(true);});return;}
+ rsBuf=[];rsPos=0;frameBuf=new Float32Array(FRAME);frameLen=0;encTs=0;
+ talking=true;bolehKirim=true;
+ btn.classList.add('talk');
+ let sisa=40;btn.textContent='SEDANG BICARA… '+sisa;
+ clearInterval(sisaTimer);
+ sisaTimer=setInterval(()=>{
+  sisa--;btn.textContent='SEDANG BICARA… '+Math.max(sisa,0);
+  if(sisa<=0)stopBicara(true);
+ },1000);
+ beep(880,90);
+}
+async function stopBicara(kirimRelease){
+ if(stopping)return;stopping=true;
+ const wasTalking=talking,perluRelease=kirimRelease&&floorSent;
+ pressing=false;granted=false;talking=false;floorSent=false;
+ clearInterval(sisaTimer);
+ btn.classList.remove('talk');
+ btn.textContent=opusOk?'TAHAN UNTUK BICARA':'PTT TIDAK TERSEDIA DI BROWSER INI';
+ // Hentikan tangkapan mikrofon.
+ if(micProc){micProc.onaudioprocess=null;try{micProc.disconnect();}catch(e){}micProc=null;}
+ if(micSrc){try{micSrc.disconnect();}catch(e){}micSrc=null;}
+ if(micGain){try{micGain.disconnect();}catch(e){}micGain=null;}
+ if(micStream){micStream.getTracks().forEach(t=>t.stop());micStream=null;}
+ if(micCtx){const c=micCtx;micCtx=null;c.close().catch(()=>{});}
+ // Keluarkan sisa paket Opus dulu, baru lepas lantai (release),
+ // supaya potongan kata terakhir tidak hilang.
+ if(wasTalking&&encoder&&frameLen>0){ // frame terakhir belum penuh 960: genapi dengan senyap
+  frameBuf.fill(0,frameLen);encodeFrame(frameBuf);frameLen=0;
+ }
+ if(encoder){
+  const enc=encoder;encoder=null;
+  try{await Promise.race([enc.flush(),new Promise(r=>setTimeout(r,250))]);}catch(e){}
+  try{enc.close();}catch(e){}
+ }
+ bolehKirim=false;
+ if(perluRelease&&ws&&ws.readyState===1)ws.send(JSON.stringify({t:'release'}));
+ stopping=false;
+ if(wasTalking)roger();
+}
+btn.addEventListener('pointerdown',e=>{
+ e.preventDefault();
+ if(!opusOk||stopping||pressing)return;
+ if(!ws||ws.readyState!==1){$('status').textContent='Belum tersambung, tunggu sebentar…';return;}
+ pressing=true;floorSent=true;
+ ws.send(JSON.stringify({t:'floor'}));
+ siapkanMic(); // siapkan mikrofon selagi menunggu grant, agar awal kata tidak terpotong
+});
+btn.addEventListener('contextmenu',e=>e.preventDefault());
+addEventListener('pointerup',()=>{if(pressing||talking)stopBicara(true);});
+addEventListener('pointercancel',()=>{if(pressing||talking)stopBicara(true);});
+btn.addEventListener('keydown',e=>{
+ if((e.key===' '||e.key==='Enter')&&!e.repeat){e.preventDefault();
+  btn.dispatchEvent(new PointerEvent('pointerdown'));}
+});
+btn.addEventListener('keyup',e=>{
+ if(e.key===' '||e.key==='Enter'){e.preventDefault();
+  if(pressing||talking)stopBicara(true);}
+});
+
+// ===== Terima suara: WS biner -> Opus decoder -> antrean terjadwal (jitter buffer) =====
+let playCtx=null,decoder=null,decTs=0,nextPlay=0,terjadwal=[];
+function pastikanPlayCtx(){
+ if(!playCtx)playCtx=new AudioContext({sampleRate:SR,latencyHint:'interactive'});
+ if(playCtx.state==='suspended')playCtx.resume().catch(()=>{});
+ return playCtx;
+}
+// Browser memblokir suara sebelum ada ketukan pengguna; ketukan apa pun mengaktifkannya.
+document.addEventListener('pointerdown',()=>{if(playCtx)pastikanPlayCtx();});
+function buatDecoder(){
+ if(decoder){try{decoder.close();}catch(e){}decoder=null;}
+ decTs=0;nextPlay=0;
+ terjadwal.forEach(s=>{try{s.stop();}catch(e){}});terjadwal=[];
+ decoder=new AudioDecoder({
+  output:putarData,
+  error:e=>{decoder=null;$('status').textContent='Decoder Opus error: '+e.message;}
+ });
+ decoder.configure(DEC_CFG);
+}
+function resetDecoder(){if(opusOk)buatDecoder();}
+function putar(bytes){
+ if(talking||!opusOk||!bytes.length)return;
+ pastikanPlayCtx();
+ if(!decoder||decoder.state!=='configured')buatDecoder();
+ const chunk=new EncodedAudioChunk({type:'key',timestamp:decTs,data:bytes});
+ decTs+=20000;
+ try{decoder.decode(chunk);}
+ catch(e){buatDecoder();}
+}
+function putarData(ad){
+ try{
+  const frames=ad.numberOfFrames,rate=ad.sampleRate||SR;
+  const pcm=new Float32Array(frames);
+  try{ad.copyTo(pcm,{planeIndex:0,format:'f32-planar'});}
+  catch(e){ad.copyTo(pcm,{planeIndex:0});}
+  const buf=playCtx.createBuffer(1,frames,rate);
+  buf.getChannelData(0).set(pcm);
+  const src=playCtx.createBufferSource();src.buffer=buf;src.connect(playCtx.destination);
+  const now=playCtx.currentTime;
+  // Jitter buffer sederhana: mulai 80 ms di depan, lalu berurutan tanpa celah.
+  if(nextPlay<now+0.02)nextPlay=now+0.08;
+  if(nextPlay>now+0.8){ // tertinggal jauh (jaringan macet): buang antrean lama, kejar yang baru
+   terjadwal.forEach(s=>{try{s.stop();}catch(e){}});terjadwal=[];
+   nextPlay=now+0.08;
+  }
+  terjadwal.push(src);
+  src.onended=()=>{terjadwal=terjadwal.filter(s=>s!==src);};
+  src.start(nextPlay);
+  nextPlay+=buf.duration;
+ }catch(e){}
+ finally{ad.close();}
+}
+function beep(f,ms){
+ try{
+  const c=pastikanPlayCtx(),o=c.createOscillator(),g=c.createGain();
+  o.frequency.value=f;g.gain.value=0.15;
+  o.connect(g);g.connect(c.destination);o.start();o.stop(c.currentTime+ms/1000);
+ }catch(e){}
+}
+function roger(){beep(1318,90);setTimeout(()=>beep(1046,130),130);}
+
+// ===== Cuaca Open-Meteo, perbarui tiap 40 menit =====
+async function cuaca(){
+ let lat=-0.5022,lon=117.1536,where='Samarinda';
+ try{
+  const pos=await new Promise((res,rej)=>
+   navigator.geolocation.getCurrentPosition(res,rej,{timeout:5000}));
+  lat=pos.coords.latitude;lon=pos.coords.longitude;where='Lokasi Anda';
+ }catch(e){}
+ try{
+  const r=await fetch('https://api.open-meteo.com/v1/forecast?latitude='+lat+'&longitude='+lon+
+   '&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m&timezone=auto');
+  const d=await r.json(),c=d.current;
+  const nama=c.weather_code===0?'cerah':c.weather_code<=2?'cerah berawan':
+   c.weather_code===3?'berawan':c.weather_code>=95?'hujan petir':
+   c.weather_code>=61?'hujan':c.weather_code>=51?'gerimis':'berawan';
+  $('cuaca').textContent='Cuaca '+where+': '+nama+', '+Math.round(c.temperature_2m)+
+   '°C, lembap '+c.relative_humidity_2m+'%, angin '+Math.round(c.wind_speed_10m)+
+   ' km/jam (update 40 menit)';
+ }catch(e){$('cuaca').textContent='Cuaca: belum bisa dimuat';}
+}
+cuaca();setInterval(cuaca,40*60*1000);
+cekOpus();
+if(token&&me)mulai();
+</script></body></html>
