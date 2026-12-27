@@ -2,19 +2,29 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Briker PTT V.4</title><link rel="manifest" href="/manifest.json">
 <link rel="icon" href="/icon-192.png"><link rel="apple-touch-icon" href="/icon-192.png">
-<meta name="theme-color" content="#0d5c63">
-<style>body{background:#f4f8f7;color:#1c2a30;font-family:Arial,sans-serif;margin:0;padding:16px}
-.card{background:#fff;border-radius:20px;padding:20px;max-width:520px;margin:12px auto;box-shadow:0 2px 14px rgba(0,0,0,.07)}
-h1{color:#094046;font-size:24px;margin:4px 0}input,select{width:100%;box-sizing:border-box;padding:12px;margin:6px 0;border:1px solid #cfe0e2;border-radius:12px;font-size:16px}
+<meta name="theme-color" content="#000000">
+<style>body{background:#000;color:#f2f2f2;font-family:Arial,sans-serif;margin:0;padding:16px;color-scheme:dark}
+.card{background:#141618;border:1px solid #26292d;border-radius:20px;padding:20px;max-width:520px;margin:12px auto;box-shadow:0 2px 14px rgba(0,0,0,.6)}
+h1{color:#fff;font-size:24px;margin:4px 0}h3{color:#fff}
+input,select{width:100%;box-sizing:border-box;padding:12px;margin:6px 0;background:#0b0c0d;color:#f2f2f2;border:1px solid #33373c;border-radius:12px;font-size:16px}
+input::placeholder{color:#7d868e}
 button{border:0;border-radius:14px;padding:13px 18px;font-size:16px;font-weight:bold;cursor:pointer}
-.btn{background:#0d5c63;color:#fff;width:100%}.btn2{background:#dcefe9;color:#094046;width:100%;margin-top:8px}
-#ptt{background:#1c8c52;color:#fff;width:100%;padding:34px 10px;font-size:20px;border-radius:60px;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
-#ptt.talk{background:#c0392b}#ptt:disabled{background:#9db3b8;cursor:not-allowed}
-.muted{color:#60747a}.user{display:flex;align-items:center;gap:12px;padding:8px;cursor:pointer}
-.user img{width:44px;height:44px;border-radius:50%;object-fit:cover;background:#dcefe9}
-a.dl{display:block;text-align:center;background:#1c8c52;color:#fff;text-decoration:none;font-weight:bold;padding:14px;border-radius:14px;margin-top:10px}
-#peringatan{background:#fdecea;color:#7b1d14;border:1px solid #f0b8b0;border-radius:14px;padding:14px;max-width:520px;margin:12px auto;font-weight:bold}
-#talker{font-weight:bold;min-height:22px;margin:6px 0}
+.btn{background:#f5c518;color:#111;width:100%}.btn2{background:#26292d;color:#f2f2f2;width:100%;margin-top:8px}
+#ptt{background:#2e3237;color:#fff;width:100%;padding:38px 10px;font-size:22px;letter-spacing:2px;border-radius:18px;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+#ptt.talk{background:#c0392b}#ptt:disabled{background:#1a1c1e;color:#7d868e;cursor:not-allowed}
+.muted{color:#9aa3ab}.user{display:flex;align-items:center;gap:12px;padding:8px;cursor:pointer;border-radius:12px}
+.user:active{background:#1e2124}
+.user img{width:44px;height:44px;border-radius:50%;object-fit:cover;background:#26292d}
+a.dl{display:block;text-align:center;background:#26292d;color:#f5c518;text-decoration:none;font-weight:bold;padding:14px;border-radius:14px;margin-top:10px}
+#peringatan{background:#3a1410;color:#ffb4a6;border:1px solid #7b2d20;border-radius:14px;padding:14px;max-width:520px;margin:12px auto;font-weight:bold}
+#talker{font-weight:bold;min-height:22px;margin:6px 0;color:#f5c518}
+#status{margin-top:8px}
+.chanRow{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid #26292d}
+.chanRow:last-child{border-bottom:0}
+.chanInfo{flex:1;min-width:0}.chanInfo b{color:#fff}
+.badge{display:inline-block;font-size:12px;font-weight:bold;padding:2px 8px;border-radius:20px;margin-left:6px;vertical-align:middle}
+.badge.perm{background:#14532d;color:#86efac}.badge.temp{background:#3a2f0a;color:#f5c518}
+.btnPerm{background:#14532d;color:#dcfce7;padding:10px 14px;font-size:14px;white-space:nowrap}
 .hide{display:none}</style></head><body>
 <div class="card"><h1>📻 Briker PTT V.4</h1><div id="cuaca" class="muted">Cuaca: memuat…</div>
 <div class="muted">Audio Opus 24 kbps</div>
@@ -40,6 +50,9 @@ a.dl{display:block;text-align:center;background:#1c8c52;color:#fff;text-decorati
 <button id="ptt" disabled>MEMERIKSA DUKUNGAN OPUS…</button>
 <div class="muted">Maks 40 detik. Ketuk nama user untuk mencolek.</div>
 <h3>Online di channel</h3><div id="users"></div></div>
+<div class="card hide" id="adminCard"><h3 style="margin-top:0">🛠 Admin — Kelola Channel</h3>
+<div class="muted">Channel buatan user kedaluwarsa 24 jam. Jadikan permanen agar tidak terhapus.</div>
+<div id="adminChannels"></div></div>
 <script>
 'use strict';
 // ===== Audio Opus (WebCodecs): 48 kHz mono, 24 kbps, frame 20 ms = 960 sampel =====
@@ -47,6 +60,7 @@ const SR=48000,FRAME=960,BITRATE=24000;
 const ENC_CFG={codec:'opus',sampleRate:SR,numberOfChannels:1,bitrate:BITRATE};
 const DEC_CFG={codec:'opus',sampleRate:SR,numberOfChannels:1};
 let token=localStorage.getItem('briker_token')||'',me=localStorage.getItem('briker_user')||'';
+let role=localStorage.getItem('briker_role')||'';
 let ws=null,channel='umum',online=[],keluarSengaja=false,pingTimer=null;
 let pressing=false,granted=false,talking=false,bolehKirim=false,floorSent=false,stopping=false;
 let opusOk=false;
@@ -98,7 +112,7 @@ async function auth(reg){
   if(!d.ok){$('err').textContent=d.error||'Gagal masuk.';return;}
   token=d.token;me=d.username;
   localStorage.setItem('briker_token',token);localStorage.setItem('briker_user',me);
-  if(d.role)localStorage.setItem('briker_role',d.role);
+  if(d.role){role=d.role;localStorage.setItem('briker_role',d.role);}
   mulai();
  }catch(e){$('err').textContent='Tidak bisa menghubungi server.';}
  finally{$('btnMasuk').disabled=$('btnDaftar').disabled=false;}
@@ -126,12 +140,40 @@ async function muatChannel(pilih){
    o.value=c.name;o.textContent=c.name+(c.permanent?' (permanen)':' (24 jam)');
    sel.appendChild(o);
   });
+  tampilAdmin(d.channels);
   const names=d.channels.map(c=>c.name);
   channel=(pilih&&names.includes(pilih))?pilih:(names.includes(channel)?channel:(names[0]||'umum'));
   sel.value=channel;
   if(ws&&ws.readyState===1)ws.send(JSON.stringify({t:'join',token,channel}));
  }catch(e){$('status').textContent='Gagal memuat channel.';}
 }
+// ===== Panel admin: jadikan channel 24 jam permanen =====
+function tampilAdmin(channels){
+ const card=$('adminCard');
+ if(role!=='admin'){card.classList.add('hide');return;}
+ card.classList.remove('hide');
+ $('adminChannels').innerHTML=channels.map(c=>{
+  const status=c.permanent
+   ?'<span class="badge perm">PERMANEN</span>'
+   :'<span class="badge temp">24 JAM</span><div class="muted">Kedaluwarsa: '+
+     (c.expires_at?esc(new Date(c.expires_at*1000).toLocaleString('id-ID')):'-')+'</div>';
+  const tombol=c.permanent?''
+   :'<button class="btnPerm" data-chan="'+esc(c.name)+'">Jadikan permanen</button>';
+  return '<div class="chanRow"><div class="chanInfo"><b>'+esc(c.name)+'</b>'+status+
+   '<div class="muted">Pemilik: '+esc(c.owner||'-')+'</div></div>'+tombol+'</div>';
+ }).join('');
+}
+$('adminChannels').addEventListener('click',async e=>{
+ const btn=e.target.closest('.btnPerm');if(!btn)return;
+ const nama=btn.dataset.chan;
+ if(!confirm('Jadikan channel "'+nama+'" permanen? Channel tidak akan kedaluwarsa lagi.'))return;
+ btn.disabled=true;btn.textContent='Memproses…';
+ try{
+  const{data:d}=await api('POST','/api/admin/channels/permanent',{name:nama});
+  if(d.ok){await muatChannel(channel);}
+  else{alert(d.error||'Gagal menjadikan permanen');btn.disabled=false;btn.textContent='Jadikan permanen';}
+ }catch(err){alert('Tidak bisa menghubungi server.');btn.disabled=false;btn.textContent='Jadikan permanen';}
+});
 $('ch').onchange=()=>{channel=$('ch').value;
  if(ws&&ws.readyState===1)ws.send(JSON.stringify({t:'join',token,channel}));};
 
